@@ -60,7 +60,7 @@ function Invoke-ExecGitHubAction {
                 $ResultText = if ($Results -is [string]) { $Results } elseif ($Results.resultText) { $Results.resultText } else { 'Template imported' }
                 Write-LogMessage -headers $Headers -API $APIName -tenant 'Global' -message $ResultText -Sev 'Info'
             } catch {
-                $StatusCode = [HttpStatusCode]::InternalServerError
+                $StatusCode = $_.Exception -is [System.UnauthorizedAccessException] ? [HttpStatusCode]::Forbidden : [HttpStatusCode]::InternalServerError
                 $ErrorMessage = Get-CippException -Exception $_
                 $Results = @{
                     resultText = "Error importing template: $($ErrorMessage.NormalizedError)"
@@ -98,7 +98,7 @@ function Invoke-ExecGitHubAction {
                 }
             } catch {
                 Write-Information (Get-CippException -Exception $_ | ConvertTo-Json)
-                $StatusCode = [HttpStatusCode]::InternalServerError
+                $StatusCode = Get-CippErrorStatusCode -ErrorRecord $_
                 $Results = @{
                     resultText = 'You may not have permission to create repositories, check your PAT scopes and try again - {0}' -f $_.Exception.Message
                     state      = 'error'

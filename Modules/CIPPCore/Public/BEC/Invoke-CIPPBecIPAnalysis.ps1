@@ -45,6 +45,8 @@ function Invoke-CIPPBecIPAnalysis {
         The user's approved trips (Get-CIPPBecTravelWindows).
     .PARAMETER SkipPeerLookup
         Leave out the tenant-wide other-account lookup (the run does it in a step of its own).
+    .PARAMETER WindowEnd
+        End of the analysis window (UTC), now when omitted. The colleague sample covers the 7 days before it.
     .PARAMETER SampleColleagues
         Correlate a random sample of recently active colleagues (the first run; a review re-uses the
         peers stored on the case, which already include them).
@@ -59,6 +61,7 @@ function Invoke-CIPPBecIPAnalysis {
         [Parameter(Mandatory = $true)]$Results,
         [Parameter(Mandatory = $true)]$Heuristics,
         [Parameter(Mandatory = $true)][datetime]$WindowStart,
+        [datetime]$WindowEnd = [datetime]::UtcNow,
         [string]$UsageLocation,
         [string]$Anchor,
         $Baseline,
@@ -89,13 +92,14 @@ function Invoke-CIPPBecIPAnalysis {
     }
 
     $Events = @(ConvertTo-CIPPBecIPEvents -Results $Results -UserPrincipalName $UserPrincipalName)
-    $SignIns = @($Results.SuspectUserSignIns | Where-Object { $_ })
-    $NonInteractive = @($Results.NonInteractiveSignIns | Where-Object { $_ })
+    $SignIns = @(@($Results.SuspectUserSignIns).Where({ $_ }))
+    $NonInteractive = @(@($Results.NonInteractiveSignIns).Where({ $_ }))
 
-    $AllIPs = @(
-        @($SignIns.IPAddress) + @($NonInteractive.IPAddress) + @($Events.IP) |
-            Where-Object { $_ } | ForEach-Object { ConvertTo-CIPPBecHostAddress -Address ([string]$_) } | Where-Object { $_ } | Select-Object -Unique
-    )
+    # distinct raw addresses first: a busy user has tens of thousands of sign-ins from a few hundred addresses
+    $RawIPs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($Address in @($SignIns.IPAddress) + @($NonInteractive.IPAddress) + @($Events.IP)) { if ($Address) { $null = $RawIPs.Add([string]$Address) } }
+    $UniqueIPs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $AllIPs = @(foreach ($Address in $RawIPs) { $IP = ConvertTo-CIPPBecHostAddress -Address $Address; if ($IP -and $UniqueIPs.Add($IP)) { $IP } })
     Write-Information "BEC IP analysis: geo for $($AllIPs.Count) address(es)"
     $Geo = @{}
     if ($AllIPs.Count -gt 0) {
@@ -148,9 +152,10 @@ function Invoke-CIPPBecIPAnalysis {
     if ($SampleColleagues) {
         try {
             Write-Information 'BEC IP analysis: colleague sample'
-            # who signed in recently is all the sample needs; a tenant-wide search past 7 days lands in Graph's 504s
-            $SampleFrom = if ($WindowStart.ToUniversalTime() -gt [datetime]::UtcNow.AddDays(-7)) { $WindowStart } else { [datetime]::UtcNow.AddDays(-7) }
-            $Colleagues = @(Get-CIPPBecColleagueSample -TenantFilter $TenantFilter -ExcludeUserId $UserId -StartDate $SampleFrom -Count ([int]($Heuristics.baseline.colleagueSample ?? 8)))
+            # who signed in at the end of the window is all the sample needs; a tenant-wide search past 7 days lands in Graph's 504s
+            $SampleTo = $WindowEnd.ToUniversalTime()
+            $SampleFrom = if ($WindowStart.ToUniversalTime() -gt $SampleTo.AddDays(-7)) { $WindowStart } else { $SampleTo.AddDays(-7) }
+            $Colleagues = @(Get-CIPPBecColleagueSample -TenantFilter $TenantFilter -ExcludeUserId $UserId -StartDate $SampleFrom -EndDate $SampleTo -Count ([int]($Heuristics.baseline.colleagueSample ?? 8)))
             if ($Colleagues.Count -gt 0) {
                 $Sampled = Get-CIPPBecCorrelatedUserPeers -TenantFilter $TenantFilter -UserIds $Colleagues -IPs @($Preliminary.IP) -StartDate $BaselineStart -WindowStart $WindowStart
                 foreach ($Key in $Sampled.Keys) {

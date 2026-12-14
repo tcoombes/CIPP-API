@@ -26,6 +26,10 @@ BeforeAll {
     function New-CIPPAsyncDeployment { param($JobId, $Names, $StepTitles, $Source, $TaskId, $TenantFilter) }
     function Set-CIPPAsyncDeploymentStep { param($JobId, $Name, $StepIndex, $StepStatus, $Message) }
     function Set-CIPPAsyncDeploymentStatus { param($JobId, $Name, $Status, $Logs) }
+    function Get-CIPPTable { param($TableName) @{ TableName = $TableName } }
+    function Get-CIPPAzDataTableEntity { param($Filter, $Property, $TableName) }
+    function Get-CIPPTenantLookup { @{} }
+    . (Join-Path $RepoRoot 'Modules/CIPPCore/Public/AsyncDeployment/Test-CIPPAsyncDeploymentOwner.ps1')
     . (Join-Path $RepoRoot 'Modules/CIPPCore/Public/BEC/Get-CIPPBecContainmentActions.ps1')
     . (Join-Path $RepoRoot 'Modules/CIPPCore/Public/BEC/Invoke-CIPPBecContainment.ps1')
 
@@ -85,6 +89,34 @@ Describe 'Invoke-CIPPBecContainment' {
         Mock Get-CIPPBecReport { [pscustomobject]@{ CaseId = 'BEC-1'; Status = 'Running'; Containment = @() } }
         $null = Invoke-CIPPBecContainment -TenantFilter 'contoso.com' -UserId 'u1' -UserPrincipalName 'victim@contoso.com' -Actions @('RevokeSessions') -Confirmed -CaseId 'BEC-1'
         Should -Invoke Set-CIPPBecReport -Times 1 -ParameterFilter { $CaseId -eq 'BEC-1' -and @($Properties.Containment).Count -eq 1 -and @($Properties.Containment)[0].Actions -contains 'RevokeSessions' }
+    }
+
+    It 'records the protocol settings and device block list as they were before it changed them' {
+        Mock New-ExoRequest { [pscustomobject]@{ IMAPEnabled = $true; EWSEnabled = $false; ActiveSyncBlockedDeviceIDs = @('dev-old') } } -ParameterFilter { $cmdlet -eq 'Get-CASMailbox' }
+        $null = Invoke-CIPPBecContainment -TenantFilter 'contoso.com' -UserId 'u1' -UserPrincipalName 'victim@contoso.com' -Actions @('BlockProtocols', 'BlockMobileDevices') -Parameters @{ Protocols = @('IMAP', 'EWS') } -RunResults $script:Run -CaseId 'BEC-1'
+        Should -Invoke Set-CIPPBecReport -Times 1 -ParameterFilter {
+            $Before = @($Properties.Containment)[0].Before
+            $Before.BlockProtocols.IMAPEnabled -eq $true -and $Before.BlockProtocols.EWSEnabled -eq $false -and $Before.BlockProtocols.Count -eq 2 -and
+            (@($Before.BlockMobileDevices.ActiveSyncBlockedDeviceIDs) -join ',') -eq 'dev-old'
+        }
+    }
+
+    It 'runs without live progress when <Case>' -ForEach @(
+        @{ Case = 'the job id holds a row of another tenant'; Setup = { Mock Get-CIPPAzDataTableEntity { [pscustomobject]@{ PartitionKey = 'job-1'; RowKey = 'victim@contoso.com'; Source = 'BECRemediation'; TenantFilter = 'other.com' } } } }
+        @{ Case = 'the job id holds a row of another kind of job'; Setup = { Mock Get-CIPPAzDataTableEntity { [pscustomobject]@{ PartitionKey = 'job-1'; RowKey = 'victim@contoso.com'; Source = 'Offboarding'; TenantFilter = 'contoso.com' } } } }
+        @{ Case = 'the tenant list cannot be read'; Setup = { Mock Get-CIPPTenantLookup { throw 'Storage 503' } } }
+    ) {
+        Mock New-CIPPAsyncDeployment { $JobId }
+        Mock Set-CIPPAsyncDeploymentStep { }
+        Mock Set-CIPPAsyncDeploymentStatus { }
+        . $Setup
+        $Rows = Invoke-CIPPBecContainment -TenantFilter 'contoso.com' -UserId 'u1' -UserPrincipalName 'victim@contoso.com' -Actions @('RevokeSessions') -DeploymentId 'job-1'
+        @($Rows).Count | Should -Be 1
+        Should -Invoke Revoke-CIPPSessions -Times 1 -Exactly
+        Should -Invoke New-CIPPAsyncDeployment -Times 0 -Exactly
+        Should -Invoke Set-CIPPAsyncDeploymentStep -Times 0 -Exactly
+        Should -Invoke Set-CIPPAsyncDeploymentStatus -Times 0 -Exactly
+        Should -Invoke Write-LogMessage -Times 1 -Exactly -ParameterFilter { $sev -eq 'Warning' -and $message -like '*Live progress is not shown*' }
     }
 
     It 'touches no progress row without a DeploymentId' {
@@ -181,7 +213,7 @@ Describe 'Invoke-CIPPBecContainment' {
     It 'resolves the user object id when a Graph action needs it and none was supplied' {
         $null = Invoke-CIPPBecContainment -TenantFilter 'contoso.com' -UserPrincipalName 'victim@contoso.com' -Actions @('TargetedCAPolicy') -Parameters @{ CAPolicy = @{ State = 'reportOnly'; Controls = 'mfaAndCompliantDevice'; ExpiresHours = 4 } }
         Should -Invoke New-GraphGetRequest -Times 1
-        Should -Invoke New-CIPPBecTargetedCAPolicy -Times 1 -ParameterFilter { $UserId -eq 'user-guid' -and $State -eq 'enabledForReportingButNotEnabled' -and $Controls -eq 'mfaAndCompliantDevice' -and $ExpiresHours -eq 4 }
+        Should -Invoke New-CIPPBecTargetedCAPolicy -Times 1 -ParameterFilter { $UserId -eq 'user-guid' -and $State -eq 'enabledForReportingButNotEnforced' -and $Controls -eq 'mfaAndCompliantDevice' -and $ExpiresHours -eq 4 }
     }
 
     It 'disables the run''s catalog-matched applications and deletes in-window devices through the platform helpers' {

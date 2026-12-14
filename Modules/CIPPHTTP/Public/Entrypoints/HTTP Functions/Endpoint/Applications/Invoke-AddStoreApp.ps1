@@ -33,8 +33,7 @@ function Invoke-AddStoreApp {
             'runAsAccount' = $RunAsAccount
         }
     }
-    $AllowedTenants = Test-CIPPAccess -Request $Request -TenantList
-    $Tenants = ($Request.Body.selectedTenants | Where-Object { $AllowedTenants -contains $_.customerId -or $AllowedTenants -contains 'AllTenants' }).defaultDomainName
+    $Tenants = (Resolve-CippBulkSelectedTenant -Request $Request -SelectedTenants $Request.Body.selectedTenants).defaultDomainName
     $Results = foreach ($Tenant in $Tenants) {
         try {
             $CompleteObject = [PSCustomObject]@{
@@ -45,6 +44,7 @@ function Invoke-AddStoreApp {
                 GroupIds           = $GroupIds
                 ExcludeGroupIds    = $ExcludeGroupIds
                 InstallationIntent = $Request.Body.InstallationIntent
+                AlsoAvailable      = $Request.Body.AlsoAvailable
                 type               = 'WinGet'
                 IntuneBody         = $WinGetData
             } | ConvertTo-Json -Depth 15

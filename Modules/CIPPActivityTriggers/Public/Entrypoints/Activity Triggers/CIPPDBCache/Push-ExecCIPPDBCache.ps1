@@ -42,9 +42,18 @@ function Push-ExecCIPPDBCache {
 
         Write-Information "Collecting $Name for tenant $TenantFilter"
 
+        $License = foreach ($Entry in (Get-CIPPDBCacheSchedule).GetEnumerator()) {
+            if ($Entry.Key -eq $Name -or $Entry.Value.Types -contains $Name) { $Entry.Value.License; break }
+        }
+        if ($License -and -not (Test-CIPPStandardLicense -StandardName "$($Name)LicenseCheck" -TenantFilter $TenantFilter -Preset $License -SkipLog)) {
+            $Message = "Skipped $Name for tenant $TenantFilter - the tenant has no $License license"
+            Write-LogMessage -API 'CIPPDBCache' -tenant $TenantFilter -message $Message -sev Info
+            return $Message
+        }
+
         # Build the full function name
         $FullFunctionName = "Set-CIPPDBCache$Name"
-        $Function = Get-Command -Name $FullFunctionName -ErrorAction SilentlyContinue
+        $Function = $ExecutionContext.InvokeCommand.GetCommand($FullFunctionName, 'Function')
         if (-not $Function) {
             throw "Function $FullFunctionName does not exist"
         }
@@ -63,6 +72,11 @@ function Push-ExecCIPPDBCache {
         $FunctionSupportsTypes = $Function.Parameters.ContainsKey('Types')
         if ($Types.Count -gt 0 -and $FunctionSupportsTypes) {
             $CacheFunctionParams.Types = $Types
+        }
+
+        # An on-demand sync has a queue the user is watching; the export sweep has none and reads old jobs
+        if ($QueueId -and $Function.Parameters.ContainsKey('WaitForExport')) {
+            $CacheFunctionParams.WaitForExport = $true
         }
 
         Write-Information "Executing $FullFunctionName with parameters: $(($CacheFunctionParams.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '))"

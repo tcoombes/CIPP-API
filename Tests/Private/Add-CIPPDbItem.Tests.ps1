@@ -1,4 +1,6 @@
 BeforeAll {
+    . (Join-Path $PSScriptRoot '../../Modules/CIPPCore/Public/ConvertTo-CIPPODataFilterValue.ps1')
+    . (Join-Path $PSScriptRoot '../../Modules/CIPPCore/Public/ConvertTo-CIPPTableKey.ps1')
     $RepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))
     Add-Type -Path (Join-Path $RepoRoot 'Shared/CIPPSharp/bin/CIPPSharp.dll')
 
@@ -138,6 +140,19 @@ Describe 'Add-CIPPDbItem authoritative empty collections' {
         $DataRows | ForEach-Object { $_.RunId | Should -Not -BeNullOrEmpty }
         ($DataRows.RunId | Sort-Object -Unique).Count | Should -Be 1
     }
+
+    It 'keeps rows whose ids differ only by case' {
+        $script:Flushed = [System.Collections.Generic.List[object]]::new()
+        Mock Add-CIPPAzDataTableEntity { $script:Flushed.AddRange(@($Entity)) }
+        Mock Get-CIPPAzDataTableEntity { @() }
+
+        Add-CIPPDbItem -TenantFilter 'contoso.onmicrosoft.com' -Type 'ExoPhishSimUrlAllowItems' -Data @(
+            [PSCustomObject]@{ Identity = 'RgAAAAIoYjOZAAAA0'; Value = '203.0.113.10' }
+            [PSCustomObject]@{ Identity = 'RgAAAAIoYjOzAAAA0'; Value = 'c21.example.com' }
+        )
+
+        @($script:Flushed | Where-Object { $_.RowKey -ne 'ExoPhishSimUrlAllowItems-Count' }).Count | Should -Be 2
+    }
 }
 
 Describe 'Add-CIPPDbItem row data' {
@@ -154,5 +169,14 @@ Describe 'Add-CIPPDbItem row data' {
         Add-CIPPDbItem -TenantFilter 'contoso.onmicrosoft.com' -Type 'Policies' -Data @($Policy)
 
         Should -Invoke Add-CIPPAzDataTableEntity -Times 1 -ParameterFilter { $Entity[0].Data -ceq '{"id":"p1","settings":{"a":1}}' }
+    }
+
+    It 'builds the RowKey exactly as ConvertTo-CIPPTableKey does, so readers find the row' {
+        $Id = "a/b\c#d?e$([char]0x01)f$([char]0x9F)g"
+
+        Add-CIPPDbItem -TenantFilter 'contoso.onmicrosoft.com' -Type 'Policies' -Data @([PSCustomObject]@{ id = $Id })
+
+        $Expected = ConvertTo-CIPPTableKey -Value "Policies-$Id"
+        Should -Invoke Add-CIPPAzDataTableEntity -Times 1 -ParameterFilter { $Entity[0].RowKey -ceq $Expected }
     }
 }

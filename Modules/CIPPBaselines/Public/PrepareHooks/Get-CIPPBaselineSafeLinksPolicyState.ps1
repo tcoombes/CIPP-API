@@ -26,17 +26,27 @@ function Get-CIPPBaselineSafeLinksPolicyState {
     $AcceptedDomains = @((Get-CIPPBaselineCacheRows -TenantFilter $TenantFilter -Type 'ExoAcceptedDomains').Name | Where-Object { $_ } | Sort-Object)
 
     $Configured = if ([string]::IsNullOrWhiteSpace("$($Item.Variables.name)")) { 'CIPP Default SafeLinks Policy' } else { "$($Item.Variables.name)" }
-    $PolicyCandidates = @($Configured, 'CIPP Default SafeLinks Policy', 'Default SafeLinks Policy')
-    $ExistingPolicy = @($Policies | Where-Object { $PolicyCandidates -contains "$($_.Name)" }) | Select-Object -First 1
+    $UseDefaultName = $Configured -eq 'CIPP Default SafeLinks Policy'
+    $PolicyCandidates = if ($UseDefaultName) { @($Configured, 'Default SafeLinks Policy') } else { @($Configured) }
+    $ExistingPolicy = @(foreach ($Candidate in $PolicyCandidates) { $Policies.Where({ "$($_.Name)" -eq $Candidate }, 'First') })[0]
     $PolicyName = if ($ExistingPolicy.Name) { "$($ExistingPolicy.Name)" } else { $Configured }
 
     $DesiredRuleName = "$($PolicyName)_Rule"
-    $RuleCandidates = @($DesiredRuleName, "$PolicyName Rule", 'CIPP Default SafeLinks Rule', 'CIPP Default SafeLinks Policy')
-    $ExistingRule = @($Rules | Where-Object { $RuleCandidates -contains "$($_.Name)" }) | Select-Object -First 1
+    $RuleCandidates = if ($UseDefaultName) { @($DesiredRuleName, "$PolicyName Rule", 'CIPP Default SafeLinks Rule', 'CIPP Default SafeLinks Policy') } else { @($DesiredRuleName, "$PolicyName Rule") }
+    # A rule made in the Defender portal shares the policy's name, so the link is matched first
+    $LinkedRules = $Rules.Where({ "$($_.SafeLinksPolicy)" -eq $PolicyName })
+    $PolicyNames = $Policies.Name
+    $ExistingRule = @(
+        $LinkedRules.Where({ $RuleCandidates -contains "$($_.Name)" })
+        $LinkedRules
+        if ($UseDefaultName -or $ExistingPolicy.Name) {
+            $Rules.Where({ $RuleCandidates -contains "$($_.Name)" -and ($UseDefaultName -or $PolicyNames -notcontains "$($_.SafeLinksPolicy)") })
+        }
+    )[0]
     $RuleName = if ($ExistingRule.Name) { "$($ExistingRule.Name)" } else { $DesiredRuleName }
 
-    $Policy = @($Policies | Where-Object { "$($_.Name)" -eq $PolicyName }) | Select-Object -First 1
-    $Rule = @($Rules | Where-Object { "$($_.Name)" -eq $RuleName }) | Select-Object -First 1
+    $Policy = @($Policies.Where({ "$($_.Name)" -eq $PolicyName })) | Select-Object -First 1
+    $Rule = $ExistingRule
 
     $DoNotRewrite = @(@($Item.Variables.DoNotRewriteUrls) | Where-Object { $_ } | Sort-Object)
 
@@ -87,6 +97,14 @@ function Get-CIPPBaselineSafeLinksPolicyState {
     $Current | Add-Member -NotePropertyName 'ruleExists' -NotePropertyValue ([bool]$Rule)
     $Current | Add-Member -NotePropertyName 'ruleLinkedPolicy' -NotePropertyValue "$($Rule.SafeLinksPolicy)"
     $Current | Add-Member -NotePropertyName 'acceptedDomains' -NotePropertyValue @($AcceptedDomains)
+    # Written by the hook so a blank list clears the tenant's entries instead of being omitted.
+    $ExtraPolicyParams = [ordered]@{}
+    if ($DoNotRewrite.Count -gt 0) {
+        $ExtraPolicyParams['DoNotRewriteUrls'] = @($DoNotRewrite)
+    } elseif ($Policy) {
+        $ExtraPolicyParams['DoNotRewriteUrls'] = @{ '@odata.type' = '#Exchange.GenericHashTable' }
+    }
+    $Current | Add-Member -NotePropertyName 'extraPolicyParams' -NotePropertyValue ([PSCustomObject]$ExtraPolicyParams)
 
     @{ Expected = $Expected; Current = $Current }
 }

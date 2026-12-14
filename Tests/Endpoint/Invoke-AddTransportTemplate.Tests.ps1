@@ -6,6 +6,7 @@ BeforeAll {
         [object]$ContentType
     }
     function Get-CippTable { param($tablename) @{} }
+    function Test-CippTemplateWriteAccess { param($Permission, $PartitionKey, $RowKey) $true }
     function Add-CIPPAzDataTableEntity { param([switch]$Force, $Entity) $script:LastEntity = $Entity }
     function Write-LogMessage { param($headers, $API, $tenant, $message, $Sev, $LogData) }
     function Get-CippException { param($Exception) [pscustomobject]@{ NormalizedError = "$Exception" } }
@@ -44,6 +45,29 @@ Describe 'Invoke-AddTransportTemplate' {
         $script:LastEntity.RowKey | Should -Be 'existing-row'
         ($script:LastEntity.JSON | ConvertFrom-Json).PSObject.Properties.Name | Should -Not -Contain 'GUID'
         $Response.Body.Results | Should -BeLike 'Updated*'
+    }
+
+    It 'refuses an editor-built template whose <Field> is <Value>' -ForEach @(
+        @{ Field = 'SentToMemberOf'; Value = '[]' }
+        @{ Field = 'ExceptIfFromMemberOf'; Value = '[""]' }
+        @{ Field = 'RecipientDomainIs'; Value = '[]' }
+    ) {
+        $Response = Invoke-AddTransportTemplate -Request (New-TemplateRequest @{
+                name              = 'Tag'
+                PowerShellCommand = "{`"name`":`"Tag`",`"PrependSubject`":`"[T] `",`"$Field`":$Value}"
+            }) -TriggerMetadata $null
+        $Response.StatusCode | Should -Be 400
+        $Response.Body.Results | Should -Match $Field
+        $script:LastEntity | Should -BeNullOrEmpty
+    }
+
+    It 'saves an editor-built template whose group condition is a variable' {
+        $Response = Invoke-AddTransportTemplate -Request (New-TemplateRequest @{
+                name              = 'Tag'
+                PowerShellCommand = '{"name":"Tag","PrependSubject":"[T] ","SentToMemberOf":["%staffgroup%"]}'
+            }) -TriggerMetadata $null
+        $Response.StatusCode | Should -Be 200
+        ($script:LastEntity.JSON | ConvertFrom-Json).SentToMemberOf | Should -Be '%staffgroup%'
     }
 
     It 'still creates a new row when a tenant rule (carrying its own Guid) is saved as a template' {

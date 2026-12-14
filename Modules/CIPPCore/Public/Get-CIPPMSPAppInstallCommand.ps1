@@ -44,9 +44,9 @@ function Get-CIPPMSPAppInstallCommand {
         if ($Value -is [string]) {
             $Resolved = $Value
         } elseif ($Value -is [System.Collections.IDictionary]) {
-            $Resolved = [string]$Value[$Tenant.customerId]
+            $Resolved = [string]($Value[$Tenant.customerId] ?? $Value['AllTenants'])
         } elseif ($Value -is [pscustomobject]) {
-            $Resolved = [string]$Value.$($Tenant.customerId)
+            $Resolved = [string]($Value.$($Tenant.customerId) ?? $Value.AllTenants)
         } else {
             $Resolved = [string]$Value
         }
@@ -82,7 +82,7 @@ function Get-CIPPMSPAppInstallCommand {
             $uninstallCommandLine = 'powershell.exe -ExecutionPolicy Bypass .\uninstall.ps1'
         }
         'NCentral' {
-            $NCentralPackage = ConvertTo-CIPPSafePwshArg -Value ([string]$PackageName)
+            $NCentralPackage = ConvertTo-CIPPSafePwshArg -Value (Resolve-MSPValue $PackageName)
             $installCommandLine = "powershell.exe -ExecutionPolicy Bypass .\install.ps1 -InstallParam $NCentralPackage"
             $uninstallCommandLine = 'powershell.exe -ExecutionPolicy Bypass .\uninstall.ps1'
         }
@@ -94,7 +94,8 @@ function Get-CIPPMSPAppInstallCommand {
             $installCommandLine = "c:\windows\sysnative\windowspowershell\v1.0\powershell.exe -ExecutionPolicy Bypass .\install.ps1 -Server $AutomateServer -InstallerToken $AutomateInstallerToken -LocationID $AutomateLocationId"
             $uninstallCommandLine = "c:\windows\sysnative\windowspowershell\v1.0\powershell.exe -ExecutionPolicy Bypass .\uninstall.ps1 -Server $AutomateServer"
             $DetectionScriptPath = Join-Path $env:CIPPRootPath 'AddMSPApp\automate.detection.ps1'
-            $DetectionScriptContent = (Get-Content -LiteralPath $DetectionScriptPath -Raw) -replace '##SERVER##', $ServerRaw
+            # The placeholder sits inside a single-quoted literal in a script that runs on the device.
+            $DetectionScriptContent = (Get-Content -LiteralPath $DetectionScriptPath -Raw).Replace('##SERVER##', (ConvertTo-CIPPScriptBlockValue -Value $ServerRaw))
         }
         'cwcommand' {
             $CwClientUrl = ConvertTo-CIPPSafePwshArg -Value (Resolve-MSPValue $InstallParams.ClientURL)

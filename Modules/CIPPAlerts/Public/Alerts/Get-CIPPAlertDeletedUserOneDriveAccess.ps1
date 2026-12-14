@@ -34,7 +34,7 @@ function Get-CIPPAlertDeletedUserOneDriveAccess {
         $TenantFilter
     )
 
-    $HasSharePoint = Test-CIPPStandardLicense -StandardName 'DeletedUserOneDriveAccess' -TenantFilter $TenantFilter -Preset SharePoint
+    $HasSharePoint = Test-CIPPStandardLicense -StandardName 'DeletedUserOneDriveAccess' -TenantFilter $TenantFilter -Preset SharePoint -SkipLog
     if (-not $HasSharePoint) {
         return
     }
@@ -153,7 +153,7 @@ function Get-CIPPAlertDeletedUserOneDriveAccess {
         $DelegateLookupOk = $false
         $Delegates = [System.Collections.Generic.List[string]]::new()
         try {
-            $RestContext = Resolve-CIPPSharePointRestContext -TenantFilter $TenantFilter -SiteUrl $SiteUrl -SharePointInfo $SharePointInfo
+            $RestContext = Resolve-CIPPSharePointRestContext -TenantFilter $TenantFilter -SiteUrl $SiteUrl
             $Admins = @(New-GraphGetRequest -uri "$($RestContext.BaseUri)/web/siteusers?`$filter=IsSiteAdmin eq true&`$select=Id,Title,Email,LoginName,PrincipalType" -tenantid $TenantFilter -scope $RestContext.Scope -extraHeaders $RestContext.Headers -UseCertificate -AsApp $true)
             foreach ($Admin in $Admins) {
                 if ($Admin.PrincipalType -ne 1) {

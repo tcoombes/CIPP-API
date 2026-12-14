@@ -54,6 +54,59 @@ Describe 'Invoke-CIPPBaselineGraduation' {
         Should -Invoke Add-CIPPBaselineHistoryEvent -Times 1 -ParameterFilter { $TriggeredBy -eq 'admin@contoso.com' }
     }
 
+    It 'advances a tenant that misses the main conditions but meets a condition group' {
+        $script:Baseline.stages[1] | Add-Member -NotePropertyName conditionGroups -NotePropertyValue @(
+            [pscustomobject]@{ logic = 'and'; conditions = @([pscustomobject]@{ type = 'time'; days = 1; unit = 'days' }) }
+        ) -Force
+        $Results = @(Invoke-CIPPBaselineGraduation)
+        ($Results | Where-Object TenantFilter -EQ 'out.onmicrosoft.com').Advanced | Should -BeTrue
+        ($Results | Where-Object TenantFilter -EQ 'in.onmicrosoft.com').Advanced | Should -BeTrue
+    }
+
+    It 'holds a tenant that meets no condition group and reports every unmet condition' {
+        $script:Baseline.stages[1] | Add-Member -NotePropertyName conditionGroups -NotePropertyValue @(
+            [pscustomobject]@{ logic = 'and'; conditions = @([pscustomobject]@{ type = 'manual' }) }
+        ) -Force
+        $Out = @(Invoke-CIPPBaselineGraduation) | Where-Object TenantFilter -EQ 'out.onmicrosoft.com'
+        $Out.Advanced | Should -BeFalse
+        $Out.Unmet | Should -Be @('group', 'manual')
+        $script:Baseline.stages[1].PSObject.Properties.Remove('conditionGroups')
+    }
+
+    Context 'tenant without a stored state' {
+        BeforeEach {
+            $script:Baseline = [pscustomobject]@{
+                GUID         = 'b4'
+                templateName = 'Rollout'
+                stages       = @(
+                    [pscustomobject]@{ name = 'Report'; conditions = @() }
+                    [pscustomobject]@{ name = 'Remediate'; logic = 'and'; conditions = @([pscustomobject]@{ type = 'time'; days = 7; unit = 'days' }) }
+                )
+                tenantStates = @(
+                    [pscustomobject]@{ tenantFilter = 'new.onmicrosoft.com'; customerId = 'cid-new'; currentStage = 1; totalStages = 2; stageName = 'Report'; enteredStageAt = $null }
+                    [pscustomobject]@{ tenantFilter = 'old.onmicrosoft.com'; customerId = 'cid-old'; currentStage = 1; totalStages = 2; stageName = 'Report'; enteredStageAt = 1 }
+                )
+            }
+            Mock Get-CIPPBaseline { $script:Baseline }
+        }
+
+        It 'stores a stage 1 state entered now and holds the time condition' {
+            $Results = @(Invoke-CIPPBaselineGraduation)
+            $New = $Results | Where-Object TenantFilter -EQ 'new.onmicrosoft.com'
+            $New.Advanced | Should -BeFalse
+            $New.Unmet | Should -Be @('time')
+            ($Results | Where-Object TenantFilter -EQ 'old.onmicrosoft.com').Advanced | Should -BeTrue
+            Should -Invoke Add-CIPPAzDataTableEntity -Times 1 -Exactly -ParameterFilter {
+                @($Entity).Count -eq 1 -and $Entity[0].RowKey -eq 'cid-new' -and $Entity[0].currentStage -eq 1 -and $Entity[0].enteredStageAt -gt 1
+            }
+        }
+
+        It 'leaves tenants outside a scoped evaluation without a state' {
+            $null = @(Invoke-CIPPBaselineGraduation -TenantFilter 'old.onmicrosoft.com')
+            Should -Invoke Add-CIPPAzDataTableEntity -Times 0 -Exactly -ParameterFilter { @($Entity)[0].RowKey -eq 'cid-new' }
+        }
+    }
+
     Context 'variable condition' {
         BeforeEach {
             function Get-CIPPTextReplacement { param($TenantFilter, $Text) }
